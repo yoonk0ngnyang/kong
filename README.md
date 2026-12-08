@@ -36,3 +36,75 @@ python download_organizer.py --stats     # 카테고리별 개수만 보기
   ```
   */10 * * * * /usr/bin/python3 /경로/download_organizer.py
   ```
+
+---
+
+# 🔔 업무 알림이
+
+날짜·요일·매월 규칙으로 업무를 등록해 두면 **주말과 공휴일을 뺀 영업일**에만 정해 둔 시각에 데스크톱 알림을 띄웁니다.
+2026~2027년 공휴일이 들어 있습니다. 대체공휴일, 지방선거일, 새로 공휴일이 된 노동절·제헌절도 포함됩니다.
+마찬가지로 Python 3.8 이상만 있으면 되고 추가 설치는 필요 없습니다.
+
+## 업무 등록
+
+```bash
+python work_reminder.py add "부가세 신고" --date 2026-12-24 --memo "홈택스"   # 특정 날짜 (쉼표로 여러 개, 12/24, 내일 도 가능)
+python work_reminder.py add "주간 보고" --weekday 월 --time 09:30            # 매주 월요일
+python work_reminder.py add "팀 회의" --weekday 화,목 --time 14:00           # 매주 화·목
+python work_reminder.py add "급여 정산" --monthly 25                         # 매월 25일
+python work_reminder.py add "월말 마감" --monthly 말                         # 매월 말일
+python work_reminder.py add "메일 확인" --daily --time 08:50                 # 모든 영업일
+```
+
+**지정한 날이 휴일이면?** `--shift` 로 정합니다.
+
+| 값 | 동작 | 기본으로 쓰이는 곳 |
+|---|---|---|
+| `before` | 직전 영업일에 알림 (예: 25일이 일요일이면 23일 금요일) | 특정 날짜, 매월 |
+| `after` | 다음 영업일에 알림 | |
+| `skip` | 그날은 알리지 않음 | 매주 |
+
+등록하면 실제로 알림이 울릴 다음 날짜 5개를 보여 줍니다. 그 밖에 `--start`, `--end` 로 적용 기간을 정할 수 있습니다.
+
+## 확인·관리
+
+```bash
+python work_reminder.py              # 오늘 할 업무 (휴일이면 다음 영업일 업무)
+python work_reminder.py today 내일    # 다른 날짜
+python work_reminder.py week [--next]   # 이번 주 / 다음 주
+python work_reminder.py month 2027-02 # 한 달 업무와 휴일
+python work_reminder.py list          # 등록된 업무 전체 (번호 확인)
+python work_reminder.py done 3        # 오늘 3번 업무 완료 (오늘은 더 알리지 않음)
+python work_reminder.py pause 3 / resume 3 / remove 3
+```
+
+## 휴일 직접 관리
+
+```bash
+python work_reminder.py holiday list 2027                      # 휴일 보기
+python work_reminder.py holiday add 2026-12-31 "회사 종무식"    # 회사 휴무일 추가
+python work_reminder.py holiday work 2026-05-01 "노동절 근무"   # 공휴일이지만 출근하는 날
+python work_reminder.py holiday remove 2026-12-31
+```
+> 2028년부터는 공휴일이 들어 있지 않아 주말만 빠집니다. 해당 연도가 되면 `holiday add` 로 추가하세요. 임시공휴일도 같은 방법으로 넣으면 됩니다.
+
+## 알림 받기
+
+```bash
+python work_reminder.py test          # 알림이 뜨는지 먼저 확인
+python work_reminder.py run           # 켜 두면 업무 시각에 알림 (시각이 지나서 켜도 오늘 못 받은 알림은 바로 띄움)
+python work_reminder.py run --popup   # 사라지지 않고 [확인]을 눌러야 닫히는 팝업 창으로
+```
+- Windows: 토스트 알림, macOS: 알림 센터, Linux: `notify-send` (없으면 팝업 창)
+- 같은 업무는 하루에 한 번만 알립니다. 업무와 기록은 `~/.work_reminder/` 에 저장됩니다.
+
+### 컴퓨터 켤 때 자동 실행
+- **Windows**: `Win+R` → `shell:startup` → 바로가기 생성, 대상: `pythonw C:\경로\work_reminder.py run`
+- **macOS / Linux**: `crontab -e` 에 추가
+  ```
+  @reboot /usr/bin/python3 /경로/work_reminder.py run
+  ```
+  또는 상시 실행 대신 평일 10분마다 확인:
+  ```
+  */10 8-18 * * 1-5 /usr/bin/python3 /경로/work_reminder.py check
+  ```
