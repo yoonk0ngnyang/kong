@@ -1,0 +1,33 @@
+name: Windows exe 빌드
+
+on:
+  push:
+    paths:
+      - "work_reminder.py"
+      - "work_reminder_gui.py"
+      - ".github/workflows/build-exe.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PyInstaller 설치
+        run: pip install pyinstaller
+      - name: 기본 동작 확인
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -c "import work_reminder_gui"
+          python work_reminder.py add "테스트" --monthly 25
+          python work_reminder.py month 2026-12
+      - name: exe 빌드
+        run: pyinstaller --onefile --windowed --name WorkReminder --hidden-import work_reminder work_reminder_gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkReminder-windows
+          path: dist/WorkReminder.exe

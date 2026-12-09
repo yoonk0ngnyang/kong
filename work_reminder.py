@@ -222,7 +222,7 @@ def print_day(d: date, store: dict, header: bool = True) -> None:
     if not items:
         print("   할 업무가 없습니다.")
         return
-    done = set(load_json(SENT_PATH, {}).get("done", {}).get(d.isoformat(), []))
+    done = done_ids(d)
     for t in items:
         mark = "✅" if t["id"] in done else "⬜"
         memo = f"  ({t['memo']})" if t.get("memo") else ""
@@ -294,13 +294,17 @@ def _popup(title: str, body: str) -> bool:
         return False
 
 
+def system_notify(title: str, body: str) -> bool:
+    """운영체제 알림만 띄움 (팝업 창 없이). 성공하면 True."""
+    func = {"Windows": _notify_windows, "Darwin": _notify_mac}.get(platform.system(), _notify_linux)
+    return func(title, body)
+
+
 def notify(title: str, body: str, popup: bool = False) -> None:
     print(f"\a🔔 [{datetime.now():%H:%M}] {title}\n   {body}")
     if popup and _popup(title, body):
         return
-    system = platform.system()
-    ok = {"Windows": _notify_windows, "Darwin": _notify_mac}.get(system, _notify_linux)(title, body)
-    if not ok and not popup:
+    if not system_notify(title, body) and not popup:
         _popup(title, body)
 
 
@@ -316,12 +320,17 @@ def parse_date(s: str) -> date:
             return datetime.strptime(s, fmt).date()
         except ValueError:
             pass
-    for fmt in ("%m-%d", "%m/%d", "%m.%d"):  # 연도 생략 → 올해(이미 지났으면 내년)
-        try:
-            d = datetime.strptime(s, fmt).date().replace(year=date.today().year)
-            return d if d >= date.today() else d.replace(year=d.year + 1)
-        except ValueError:
-            pass
+    for sep in ("-", "/", "."):  # 연도 생략 → 올해(이미 지났으면 내년)
+        parts = s.split(sep)
+        if len(parts) == 2 and all(p.isdigit() for p in parts):
+            y = date.today().year
+            for year in (y, y + 1):
+                try:
+                    d = date(year, int(parts[0]), int(parts[1]))
+                except ValueError:  # 2/29 처럼 올해 없는 날
+                    continue
+                if d >= date.today():
+                    return d
     raise argparse.ArgumentTypeError(f"날짜 형식을 알 수 없습니다: {s} (예: 2026-12-24, 12/24)")
 
 
@@ -393,14 +402,7 @@ def cmd_add(a, store) -> None:
     save_json(TASKS_PATH, store)
     print(f"➕ #{task['id']} '{task['title']}' 등록 — {describe(task)}, {task['time']} 알림")
 
-    upcoming = []
-    d = date.today()
-    for _ in range(400):
-        if task_on(task, d, store):
-            upcoming.append(d)
-            if len(upcoming) == 5:
-                break
-        d += timedelta(days=1)
+    upcoming = next_dates(task, store)
     if upcoming:
         print("   다음 알림일: " + ", ".join(fmt_date(x) for x in upcoming))
     else:
@@ -438,19 +440,40 @@ def cmd_pause(a, store, active: bool) -> None:
     print(f"{'▶ 재개' if active else '⏸ 일시정지'}: #{t['id']} '{t['title']}'")
 
 
+def done_ids(d: date) -> set[int]:
+    return set(load_json(SENT_PATH, {}).get("done", {}).get(d.isoformat(), []))
+
+
+def set_done(task_id: int, d: date, done: bool = True) -> None:
+    sent = load_json(SENT_PATH, {})
+    key = d.isoformat()
+    lst = sent.setdefault("done", {}).setdefault(key, [])
+    if done and task_id not in lst:
+        lst.append(task_id)
+        notified = sent.setdefault("sent", {}).setdefault(key, [])
+        if task_id not in notified:
+            notified.append(task_id)  # 완료한 업무는 그날 더 알리지 않음
+    elif not done and task_id in lst:
+        lst.remove(task_id)
+    save_json(SENT_PATH, sent)
+
+
+def next_dates(task: dict, store: dict, count: int = 5, start: date | None = None) -> list[date]:
+    out, d = [], start or date.today()
+    for _ in range(400):
+        if task_on(task, d, store):
+            out.append(d)
+            if len(out) == count:
+                break
+        d += timedelta(days=1)
+    return out
+
+
 def cmd_done(a, store) -> None:
     t = find_task(store, a.id)
     if not task_on(t, date.today(), store):
         raise SystemExit(f"#{t['id']} '{t['title']}' 은(는) 오늘 할 업무가 아닙니다.")
-    sent = load_json(SENT_PATH, {})
-    key = date.today().isoformat()
-    lst = sent.setdefault("done", {}).setdefault(key, [])
-    if t["id"] not in lst:
-        lst.append(t["id"])
-    sent.setdefault("sent", {}).setdefault(key, [])
-    if t["id"] not in sent["sent"][key]:
-        sent["sent"][key].append(t["id"])  # 완료한 업무는 오늘 더 알리지 않음
-    save_json(SENT_PATH, sent)
+    set_done(t["id"], date.today())
     print(f"✅ 오늘 '{t['title']}' 완료 처리")
 
 
@@ -535,7 +558,8 @@ def due_now(store: dict, sent: dict, now: datetime) -> list[dict]:
             if t["id"] not in already and t.get("time", "09:00") <= hhmm]
 
 
-def send_due(store: dict, popup: bool, now: datetime | None = None) -> int:
+def send_due(store: dict, popup: bool, now: datetime | None = None, notifier=None) -> int:
+    """시각이 된 오늘 업무를 알림. notifier(title, body, items) 를 주면 그걸로 알림 (GUI 용)."""
     now = now or datetime.now()
     sent = load_json(SENT_PATH, {})
     key = now.date().isoformat()
@@ -544,10 +568,15 @@ def send_due(store: dict, popup: bool, now: datetime | None = None) -> int:
         return 0
     if len(items) == 1:
         t = items[0]
-        notify(f"📌 오늘의 업무: {t['title']}", t.get("memo") or f"{fmt_date(now.date())} {t['time']} 업무입니다.", popup)
+        title = f"📌 오늘의 업무: {t['title']}"
+        body = t.get("memo") or f"{fmt_date(now.date())} {t['time']} 업무입니다."
     else:
+        title = f"📌 오늘의 업무 {len(items)}건"
         body = "\n".join(f"• {t['time']} {t['title']}" for t in items)
-        notify(f"📌 오늘의 업무 {len(items)}건", body, popup)
+    if notifier:
+        notifier(title, body, items)
+    else:
+        notify(title, body, popup)
     sent.setdefault("sent", {}).setdefault(key, []).extend(t["id"] for t in items)
     cutoff = (now.date() - timedelta(days=60)).isoformat()   # 오래된 기록 정리
     for section in ("sent", "done"):
