@@ -19,7 +19,7 @@ import tkinter as tk
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import colorchooser, messagebox, ttk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import work_reminder as core  # noqa: E402
@@ -27,6 +27,11 @@ import work_reminder as core  # noqa: E402
 WEEKDAYS = core.WEEKDAYS
 SHIFT_CHOICES = [("before", "직전 영업일에 알림"), ("after", "다음 영업일에 알림"), ("skip", "알리지 않음")]
 TYPE_CHOICES = [("once", "특정 날짜"), ("weekly", "매주"), ("monthly", "매월"), ("daily", "매 영업일")]
+# 업무 색상 빠른 선택: (글자색, 배경색)
+COLOR_PRESETS = [
+    ("#202124", ""), ("#d93025", "#fdeceb"), ("#e8710a", "#fef1e6"), ("#b06000", "#fef7d6"),
+    ("#188038", "#e6f4ea"), ("#1a73e8", "#e8f0fe"), ("#9334e6", "#f3e8fd"), ("#ffffff", "#5f6368"),
+]
 SINGLE_INSTANCE_PORT = 47653
 CHECK_INTERVAL_MS = 30_000
 
@@ -61,6 +66,11 @@ def parse_dates(text: str) -> list[date]:
 
 def friendly_error(e: BaseException) -> str:
     return str(e.code if isinstance(e, SystemExit) else e)
+
+
+def task_colors(task: dict, default_fg: str = "#202124", default_bg: str = "#ffffff") -> tuple[str, str]:
+    """업무에 지정된 (글자색, 배경색). 지정 안 했으면 기본값."""
+    return task.get("fg") or default_fg, task.get("bg") or default_bg
 
 
 def short(s: str, n: int) -> str:
@@ -209,6 +219,29 @@ class TaskDialog(tk.Toplevel):
         ttk.Entry(self, textvariable=self.v_memo, width=36).grid(row=row, column=1, columnspan=3,
                                                                  sticky="we", pady=4)
         row += 1
+        ttk.Label(self, text="색상").grid(row=row, column=0, sticky="nw", pady=4, padx=(0, 12))
+        self.v_fg = tk.StringVar(value=t.get("fg", ""))
+        self.v_bg = tk.StringVar(value=t.get("bg", ""))
+        cf = ttk.Frame(self)
+        cf.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
+        top = ttk.Frame(cf)
+        top.pack(anchor="w")
+        self.color_preview = tk.Label(top, padx=10, pady=3, font=app.f_bold, relief="solid", bd=1)
+        self.color_preview.pack(side="left")
+        ttk.Button(top, text="글자색…", command=lambda: self._pick_color("fg")).pack(side="left", padx=(10, 4))
+        ttk.Button(top, text="배경색…", command=lambda: self._pick_color("bg")).pack(side="left", padx=4)
+        ttk.Button(top, text="기본", command=lambda: self._set_colors("", "")).pack(side="left", padx=4)
+        presets = ttk.Frame(cf)
+        presets.pack(anchor="w", pady=(6, 0))
+        for fg, bg in COLOR_PRESETS:
+            sw = tk.Label(presets, text="가", width=3, fg=fg, bg=bg or "#ffffff", font=app.f_bold,
+                          relief="solid", bd=1, cursor="hand2")
+            sw.pack(side="left", padx=(0, 4))
+            sw.bind("<Button-1>", lambda e, f=fg, b=bg: self._set_colors(f, b))
+        self.v_title.trace_add("write", lambda *_: self._update_color_preview())
+        self._update_color_preview()
+
+        row += 1
         ttk.Label(self, text="적용 기간").grid(row=row, column=0, sticky="w", pady=4, padx=(0, 12))
         pf = ttk.Frame(self)
         pf.grid(row=row, column=1, columnspan=3, sticky="w", pady=4, padx=(0, 12))
@@ -235,6 +268,24 @@ class TaskDialog(tk.Toplevel):
         self._on_type()
         self.app.center(self)
         self.grab_set()
+
+    def _set_colors(self, fg: str, bg: str) -> None:
+        self.v_fg.set("" if fg == "#202124" and not bg else fg)
+        self.v_bg.set(bg)
+        self._update_color_preview()
+
+    def _pick_color(self, which: str) -> None:
+        var = self.v_fg if which == "fg" else self.v_bg
+        cur = var.get() or ("#202124" if which == "fg" else "#ffffff")
+        _rgb, hexcolor = colorchooser.askcolor(color=cur, parent=self,
+                                               title="글자색 선택" if which == "fg" else "배경색 선택")
+        if hexcolor:
+            var.set(hexcolor)
+            self._update_color_preview()
+
+    def _update_color_preview(self) -> None:
+        fg, bg = self.v_fg.get() or C["text"], self.v_bg.get() or "#ffffff"
+        self.color_preview.configure(text=short(self.v_title.get().strip() or "미리보기", 14), fg=fg, bg=bg)
 
     def _on_shift(self, _e=None) -> None:
         self._shift_touched = True
@@ -301,6 +352,10 @@ class TaskDialog(tk.Toplevel):
                 task[key] = parse_dates(var.get())[0].isoformat()
         if self.v_memo.get().strip():
             task["memo"] = self.v_memo.get().strip()
+        if self.v_fg.get():
+            task["fg"] = self.v_fg.get()
+        if self.v_bg.get():
+            task["bg"] = self.v_bg.get()
         return task
 
     def _update_preview(self) -> None:
@@ -365,7 +420,8 @@ class ReminderWindow(tk.Toplevel):
             row = tk.Frame(self, bg="#ffffff")
             row.pack(fill="x", pady=3)
             txt = f"{t['time']}  {t['title']}"
-            tk.Label(row, text=txt, bg="#ffffff", fg=C["text"], font=app.f_bold, anchor="w"
+            fg, bg = task_colors(t)
+            tk.Label(row, text=txt, bg=bg, fg=fg, font=app.f_bold, anchor="w", padx=4
                      ).pack(side="left")
             btn = ttk.Button(row, text="완료", state="disabled" if test else "normal")
             btn.configure(command=lambda tid=t["id"], b=btn: self._done(tid, b))
@@ -389,7 +445,7 @@ class App:
     def __init__(self, root: tk.Tk, minimized: bool = False):
         self.root = root
         root.title("업무 알림이")
-        root.geometry("1120x720")
+        root.geometry("1160x780")
         root.minsize(940, 600)
         self._setup_style()
         self.store = load_store()
@@ -422,7 +478,9 @@ class App:
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
             tkfont.nametofont(name).configure(family=fam, size=10)
         self.f_small = tkfont.Font(family=fam, size=9)
+        self.f_small_strike = tkfont.Font(family=fam, size=9, overstrike=1)
         self.f_bold = tkfont.Font(family=fam, size=10, weight="bold")
+        self.f_bold_strike = tkfont.Font(family=fam, size=10, weight="bold", overstrike=1)
         self.f_title = tkfont.Font(family=fam, size=14, weight="bold")
         self.f_big = tkfont.Font(family=fam, size=18, weight="bold")
 
@@ -489,15 +547,18 @@ class App:
         for r in range(6):
             self.grid_frame.rowconfigure(r + 1, weight=1, uniform="week")
             for c in range(7):
-                cell = tk.Frame(self.grid_frame, bg=C["cell_bg"], padx=4, pady=2,
+                cell = tk.Frame(self.grid_frame, bg=C["cell_bg"], padx=4, pady=1,
                                 highlightthickness=2, highlightbackground=C["cell_bg"])
                 cell.grid(row=r + 1, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 cell.grid_propagate(False)
                 day = tk.Label(cell, anchor="w", font=self.f_bold, bg=C["cell_bg"])
                 day.pack(fill="x")
-                info = tk.Label(cell, anchor="nw", justify="left", font=self.f_small, bg=C["cell_bg"])
-                info.pack(fill="both", expand=True)
-                self.cells.append((cell, day, info))
+                lines = []
+                for _ in range(4):  # 한 칸에 최대 4줄 (업무 3개 + "외 N건")
+                    lb = tk.Label(cell, anchor="w", font=self.f_small, bg=C["cell_bg"], padx=2, pady=0)
+                    lb.pack(fill="x")
+                    lines.append(lb)
+                self.cells.append((cell, day, lines))
 
         right = ttk.Frame(tab)
         right.grid(row=0, column=1, sticky="nsew")
@@ -534,7 +595,7 @@ class App:
         store, vm, today = self.store, self.view_month, date.today()
         self.v_month.set(f"{vm.year}년 {vm.month}월")
         first = vm - timedelta(days=vm.weekday())
-        for i, (cell, day, info) in enumerate(self.cells):
+        for i, (cell, day, line_labels) in enumerate(self.cells):
             d = first + timedelta(days=i)
             in_month = d.month == vm.month
             hname = core.holiday_name(d, store)
@@ -544,25 +605,30 @@ class App:
             fg_day = C["holiday"] if is_red else (C["accent"] if d.weekday() == 5 else C["text"])
             if not in_month:
                 fg_day = C["muted"]
+            # 줄마다 (글자, 글자색, 배경색, 폰트)
             lines = []
             if hname and (d.weekday() < 5 or d.isoformat() in core.KR_HOLIDAYS
                           or d.isoformat() in store["holidays"]):
-                lines.append(("🏖 " + short(hname, 9)))
+                lines.append(("🏖 " + short(hname, 9), C["holiday"] if in_month else C["muted"], bg, self.f_small))
             if not hname:
                 items = core.tasks_on(d, store)
                 done = core.done_ids(d)
                 for t in items[:3]:
-                    mark = "✔" if t["id"] in done else "•"
-                    lines.append(f"{mark} {short(t['title'], 9)}")
+                    fg, tbg = task_colors(t, C["text"], bg)
+                    if not in_month:
+                        fg, tbg = C["muted"], bg
+                    is_done = t["id"] in done
+                    lines.append((short(t["title"], 10), fg, tbg,
+                                  self.f_small_strike if is_done else self.f_small))
                 if len(items) > 3:
-                    lines.append(f"   +{len(items) - 3}건 더")
+                    lines.append((f"  외 {len(items) - 3}건", C["muted"], bg, self.f_small))
             border = C["today"] if d == today else bg
-            for w in (cell, day, info):
-                w.configure(bg=bg)
-            cell.configure(highlightbackground=border, highlightcolor=border)
-            day.configure(text=f"{d.day}" + ("  오늘" if d == today else ""), fg=fg_day)
-            info.configure(text="\n".join(lines), fg=C["holiday"] if hname else (C["text"] if in_month else C["muted"]))
-            for w in (cell, day, info):
+            cell.configure(bg=bg, highlightbackground=border, highlightcolor=border)
+            day.configure(text=f"{d.day}" + ("  오늘" if d == today else ""), fg=fg_day, bg=bg)
+            for j, lb in enumerate(line_labels):
+                text, fg, lbg, fnt = lines[j] if j < len(lines) else ("", C["text"], bg, self.f_small)
+                lb.configure(text=text, fg=fg, bg=lbg, font=fnt)
+            for w in (cell, day, *line_labels):
                 w.bind("<Button-1>", lambda e, dd=d: self.select(dd))
                 w.bind("<Double-Button-1>", lambda e, dd=d: TaskDialog(self, default_date=dd))
 
@@ -594,11 +660,13 @@ class App:
             cb = tk.Checkbutton(box, variable=var, bg="#ffffff", activebackground="#ffffff",
                                 command=lambda tid=t["id"], v=var: self.toggle_done(tid, v.get()))
             cb.grid(row=0, column=0, rowspan=2, sticky="n")
-            title = tk.Label(box, text=f"{t['time']}  {t['title']}", bg="#ffffff", anchor="w",
-                             font=self.f_bold, fg=C["muted"] if var.get() else C["text"])
+            fg, tbg = task_colors(t)
+            title = tk.Label(box, text=f"{t['time']}  {t['title']}", bg=tbg, fg=fg, anchor="w", padx=4,
+                             font=self.f_bold_strike if var.get() else self.f_bold)
             title.grid(row=0, column=1, sticky="w")
             sub = core.describe(t).split(" · ")[0] + (f" · {t['memo']}" if t.get("memo") else "")
-            tk.Label(box, text=sub, bg="#ffffff", fg="#5f6368", font=self.f_small, anchor="w",
+            tk.Label(box, text=sub, bg="#ffffff", fg="#5f6368", anchor="w", padx=4,
+                     font=self.f_small_strike if var.get() else self.f_small,
                      wraplength=220, justify="left").grid(row=1, column=1, sticky="w")
             box.columnconfigure(1, weight=1)
             for w in (box, title):
@@ -674,7 +742,12 @@ class App:
             active = t.get("active", True)
             nxt = core.next_dates({**t, "active": True}, self.store, 3) if active else []
             rule = core.describe(t).replace(" · [일시정지]", "")
-            tree.insert("", "end", iid=str(t["id"]), tags=() if active else ("paused",), values=(
+            tags = ("paused",)
+            if active:
+                tags = (f"c{t['id']}",)
+                fg, bg = task_colors(t)
+                tree.tag_configure(tags[0], foreground=fg, background=bg)
+            tree.insert("", "end", iid=str(t["id"]), tags=tags, values=(
                 t.get("time", "09:00"), t["title"] + (f"  ({t['memo']})" if t.get("memo") else ""), rule,
                 ", ".join(core.fmt_date(d) for d in nxt) or ("-" if active else ""),
                 "켜짐" if active else "일시정지"))
